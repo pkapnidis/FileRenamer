@@ -6,6 +6,8 @@ from src.core.renamer import (
     apply_renames,
     build_pattern,
     compute_entries,
+    find_locale_subfolders,
+    parse_folder_locale,
 )
 
 
@@ -34,6 +36,75 @@ def test_build_pattern_escapes_special_chars_in_plain_mode():
     p = build_pattern("(test)", regex=False, case_sensitive=True)
     assert p.search("(test)_file.txt")
     assert not p.search("test_file.txt")
+
+
+# ---------------------------------------------------------------------------
+# parse_folder_locale
+# ---------------------------------------------------------------------------
+
+def test_parse_folder_locale_valid():
+    assert parse_folder_locale("en-US-fa-IR") == "fa"
+
+
+def test_parse_folder_locale_french():
+    assert parse_folder_locale("en-US-fr-IR") == "fr"
+
+
+def test_parse_folder_locale_too_few_parts():
+    assert parse_folder_locale("en-US-fa") is None
+
+
+def test_parse_folder_locale_too_many_parts():
+    assert parse_folder_locale("en-US-fa-IR-extra") is None
+
+
+def test_parse_folder_locale_no_hyphens():
+    assert parse_folder_locale("myFolder") is None
+
+
+def test_parse_folder_locale_empty():
+    assert parse_folder_locale("") is None
+
+
+# ---------------------------------------------------------------------------
+# find_locale_subfolders
+# ---------------------------------------------------------------------------
+
+def test_find_locale_subfolders_finds_matching(tmp_path):
+    (tmp_path / "en-US-fa-IR").mkdir()
+    (tmp_path / "en-US-fr-FR").mkdir()
+    (tmp_path / "notes").mkdir()  # should be ignored
+    result = find_locale_subfolders(tmp_path)
+    assert len(result) == 2
+    langs = {lang for _, lang in result}
+    assert langs == {"fa", "fr"}
+
+
+def test_find_locale_subfolders_ignores_files(tmp_path):
+    (tmp_path / "en-US-fa-IR").mkdir()
+    (tmp_path / "en-US-fr-FR.txt").touch()  # file, not folder
+    result = find_locale_subfolders(tmp_path)
+    assert len(result) == 1
+    assert result[0][1] == "fa"
+
+
+def test_find_locale_subfolders_empty_dir(tmp_path):
+    assert find_locale_subfolders(tmp_path) == []
+
+
+def test_find_locale_subfolders_no_matching(tmp_path):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "drafts").mkdir()
+    assert find_locale_subfolders(tmp_path) == []
+
+
+def test_find_locale_subfolders_sorted(tmp_path):
+    (tmp_path / "en-US-fr-FR").mkdir()
+    (tmp_path / "en-US-de-DE").mkdir()
+    (tmp_path / "en-US-fa-IR").mkdir()
+    result = find_locale_subfolders(tmp_path)
+    names = [folder.name for folder, _ in result]
+    assert names == sorted(names)
 
 
 # ---------------------------------------------------------------------------

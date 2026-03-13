@@ -37,6 +37,34 @@ class RenameResult:
     failed: list[RenameEntry] = field(default_factory=list)
 
 
+def parse_folder_locale(folder_name: str) -> str | None:
+    """Extract the target language code from a folder name like 'en-US-fa-IR'.
+
+    Expects exactly 4 segments separated by hyphens. Returns the 3rd segment
+    (the target language code), or None if the folder name doesn't match.
+    """
+    parts = folder_name.split("-")
+    if len(parts) != 4:
+        return None
+    return parts[2]
+
+
+def find_locale_subfolders(parent: Path) -> list[tuple[Path, str]]:
+    """Find direct child folders whose names match the xx-XX-xx-XX locale pattern.
+
+    Returns a sorted list of (folder_path, target_language_code) tuples.
+    Non-matching children are silently ignored.
+    """
+    results: list[tuple[Path, str]] = []
+    for child in sorted(parent.iterdir()):
+        if not child.is_dir():
+            continue
+        lang = parse_folder_locale(child.name)
+        if lang is not None:
+            results.append((child, lang))
+    return results
+
+
 def build_pattern(search: str, regex: bool, case_sensitive: bool) -> re.Pattern:
     """Compile the search string into a regex pattern."""
     flags = 0 if case_sensitive else re.IGNORECASE

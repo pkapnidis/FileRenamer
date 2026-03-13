@@ -29,7 +29,15 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.backup import delete_session, list_sessions, save_session, undo_session
-from src.core.renamer import RenameEntry, RenameStatus, apply_renames, build_pattern, compute_entries
+from src.core.renamer import (
+    RenameEntry,
+    RenameStatus,
+    apply_renames,
+    build_pattern,
+    compute_entries,
+    find_locale_subfolders,
+    parse_folder_locale,
+)
 from src.core.scanner import FilterMode, scan
 
 _STATUS_COLORS: dict[RenameStatus, QColor] = {
@@ -117,6 +125,8 @@ class MainWindow(QMainWindow):
         self._root_dir: Path | None = None
         self._entries: list[RenameEntry] = []
         self._pattern: re.Pattern | None = None
+        self._batch_mode: bool = False
+        self._batch_folders: list[tuple[Path, str]] = []
         self._setup_ui()
 
     # ------------------------------------------------------------------
@@ -168,6 +178,14 @@ class MainWindow(QMainWindow):
         self._chk_case = QCheckBox("Case Sensitive")
         self._cmb_filter = QComboBox()
         self._cmb_filter.addItems(["Both", "Files", "Folders"])
+        self._chk_autorename = QCheckBox("AutoRename")
+        self._chk_autorename.stateChanged.connect(self._on_autorename_toggled)
+        self._edit_keyword = QLineEdit("prepared")
+        self._edit_keyword.setPlaceholderText("keyword to replace")
+        self._edit_keyword.setFixedWidth(120)
+        self._edit_keyword.setVisible(False)
+        self._lbl_keyword = QLabel("Keyword:")
+        self._lbl_keyword.setVisible(False)
         self._btn_preview = QPushButton("Preview")
         self._btn_preview.clicked.connect(self._on_preview)
         self._lbl_regex_error = QLabel("")
@@ -176,24 +194,28 @@ class MainWindow(QMainWindow):
         row.addWidget(self._chk_case)
         row.addWidget(QLabel("Filter:"))
         row.addWidget(self._cmb_filter)
+        row.addWidget(self._chk_autorename)
+        row.addWidget(self._lbl_keyword)
+        row.addWidget(self._edit_keyword)
         row.addStretch()
         row.addWidget(self._lbl_regex_error)
         row.addWidget(self._btn_preview)
         return row
 
     def _build_table(self) -> QTableWidget:
-        self._table = QTableWidget(0, 4)
-        self._table.setHorizontalHeaderLabels(["#", "Original Name", "New Name", "Status"])
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(["#", "Folder", "Original Name", "New Name", "Status"])
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setAlternatingRowColors(False)
         hh = self._table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._highlight_delegate = _MatchHighlightDelegate(self._table)
-        self._table.setItemDelegateForColumn(1, self._highlight_delegate)
+        self._table.setItemDelegateForColumn(2, self._highlight_delegate)
         return self._table
 
     def _build_action_row(self) -> QHBoxLayout:
@@ -222,6 +244,56 @@ class MainWindow(QMainWindow):
             self._entries = []
             self._btn_apply.setEnabled(False)
             self.statusBar().showMessage(f"Folder: {self._root_dir}")
+            self._try_autofill()
+
+    def _on_autorename_toggled(self, _: object = None) -> None:
+        """Show/hide the keyword field and auto-fill when AutoRename is toggled."""
+        enabled = self._chk_autorename.isChecked()
+        self._lbl_keyword.setVisible(enabled)
+        self._edit_keyword.setVisible(enabled)
+        self._edit_search.setReadOnly(enabled)
+        self._edit_replace.setReadOnly(enabled)
+        if enabled:
+            self._try_autofill()
+        else:
+            self._edit_search.setReadOnly(False)
+            self._edit_replace.setReadOnly(False)
+
+    def _try_autofill(self) -> None:
+        """Auto-fill Search/Replace fields from the folder name if AutoRename is on."""
+        if not self._chk_autorename.isChecked() or self._root_dir is None:
+            return
+
+        keyword = self._edit_keyword.text() or "prepared"
+
+        # Case 1: selected folder itself is a locale folder (single mode)
+        lang = parse_folder_locale(self._root_dir.name)
+        if lang is not None:
+            self._batch_mode = False
+            self._batch_folders = []
+            self._edit_search.setText(keyword)
+            self._edit_replace.setText(lang)
+            self.statusBar().showMessage(f"AutoRename: will replace '{keyword}' with '{lang}'")
+            return
+
+        # Case 2: parent folder with locale children (batch mode)
+        locale_folders = find_locale_subfolders(self._root_dir)
+        if locale_folders:
+            self._batch_mode = True
+            self._batch_folders = locale_folders
+            self._edit_search.setText(keyword)
+            self._edit_replace.setText("(per folder)")
+            langs = ", ".join(lang for _, lang in locale_folders)
+            self.statusBar().showMessage(
+                f"AutoRename batch: {len(locale_folders)} folders — {langs}"
+            )
+            return
+
+        self._batch_mode = False
+        self._batch_folders = []
+        self.statusBar().showMessage(
+            f"AutoRename: no locale pattern found in '{self._root_dir.name}' or its children"
+        )
 
     def _on_search_changed(self, _: object = None) -> None:
         """Validate regex on-the-fly and enable/disable Preview accordingly."""
@@ -244,15 +316,23 @@ class MainWindow(QMainWindow):
             return
 
         search = self._edit_search.text()
-        replace = self._edit_replace.text()
         regex = self._chk_regex.isChecked()
         case_sensitive = self._chk_case.isChecked()
         filter_mode = _FILTER_MAP[self._cmb_filter.currentText()]
 
         try:
             self._pattern = build_pattern(search, regex, case_sensitive) if search else None
-            paths = scan(self._root_dir, filter_mode)
-            self._entries = compute_entries(paths, search, replace, regex, case_sensitive)
+
+            if self._batch_mode and self._batch_folders:
+                self._entries = []
+                for folder, lang in self._batch_folders:
+                    paths = scan(folder, filter_mode)
+                    entries = compute_entries(paths, search, lang, regex, case_sensitive)
+                    self._entries.extend(entries)
+            else:
+                replace = self._edit_replace.text()
+                paths = scan(self._root_dir, filter_mode)
+                self._entries = compute_entries(paths, search, replace, regex, case_sensitive)
         except ValueError as exc:
             self._lbl_regex_error.setText(str(exc))
             self._btn_preview.setEnabled(False)
@@ -315,6 +395,7 @@ class MainWindow(QMainWindow):
             brush = QBrush(color)
             cells = [
                 str(i + 1),
+                entry.original.parent.name,
                 entry.original.name,
                 entry.new_name,
                 _STATUS_LABELS.get(entry.status, ""),
@@ -323,7 +404,7 @@ class MainWindow(QMainWindow):
                 item = QTableWidgetItem(text)
                 item.setBackground(brush)
                 # Store match segments on the Original Name cell for the highlight delegate
-                if col == 1 and self._pattern is not None:
+                if col == 2 and self._pattern is not None:
                     m = self._pattern.search(text)
                     if m:
                         item.setData(
