@@ -7,14 +7,21 @@ Sessions can be listed, inspected, and fully reversed (undone).
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from .renamer import RenameEntry, RenameResult
 
-# Default location for session files (relative to project root).
-DEFAULT_BACKUP_DIR = Path(__file__).parent.parent.parent / "backup"
+# When running as a PyInstaller bundle use %APPDATA%\FileRenamer\backup so the
+# app can write session files next to user data rather than inside the bundle.
+# During normal development fall back to the repo-local backup/ folder.
+if getattr(sys, "frozen", False):
+    DEFAULT_BACKUP_DIR = Path(os.environ.get("APPDATA", Path.home())) / "FileRenamer" / "backup"
+else:
+    DEFAULT_BACKUP_DIR = Path(__file__).parent.parent.parent / "backup"
 
 
 # ---------------------------------------------------------------------------
