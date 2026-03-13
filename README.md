@@ -82,4 +82,4 @@ Every rename session is logged as a JSON file in the `backup/` folder. Use the "
 - [x] Preview table with conflict detection
 - [x] Apply renames with summary report
 - [x] Undo / backup system
-- [ ] Package as Windows `.exe`
+- [x] Package as Windows `.exe`
